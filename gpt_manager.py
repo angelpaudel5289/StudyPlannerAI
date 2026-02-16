@@ -1,15 +1,16 @@
 import os
 from openai import OpenAI
+from dotenv import load_dotenv
 
-# accessing and printing value
-print(os.getenv("MY_KEY"))
+# Load the .env file so os.environ can see it
+load_dotenv()
 
 # 1. Initialize the client
 # It's best practice to set your API key as an environment variable
 # If you haven't done that, you can replace os.environ.get(...) with "your-api-key-here"
-client = OpenAI(
-    api_key=os.environ.get("OPENAI_API_KEY")
-)
+api_key_value = os.environ.get("OPENAI_API_KEY")
+
+client = OpenAI(api_key=api_key_value)
 
 def gpt_manager():
     print("AI Chat Initialized. Type 'exit' or 'quit' to stop.")
