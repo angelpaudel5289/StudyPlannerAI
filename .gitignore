@@ -1,0 +1,7 @@
+# python venv + secrets (backend)
+backend/.venv/
+backend/.env
+
+# python junk
+__pycache__/
+*.pyc
