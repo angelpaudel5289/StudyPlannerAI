@@ -48,42 +48,55 @@ export default function StudyPlannerPage() {
 
   /* GENERATE PLAN */
 
-  const handleGenerate = () => {
-    const trimmed = input.trim();
-    if (!trimmed) return;
+  const handleGenerate = async () => {
+  const trimmed = input.trim();
+  if (!trimmed) return;
 
-    setPlan(`Study Plan for: ${trimmed}
+  setPlan("Generating your plan... please wait.");
 
-Topic 1: Foundations
-- Review core definitions
-- Watch introductory lecture videos
-- Create summary notes
+  try {
+    const response = await fetch("http://localhost:5000/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: `Generate a study plan for: ${trimmed}` }),
+    });
 
-Topic 2: Deep Dive
-- Practice applied problems
-- Identify weak areas
-- Review mistakes
-
-Checkpoint:
-- Self-test after each topic`);
-
-    setModText("");
-  };
+    const data = await response.json();
+    if (data.plan) {
+      setPlan(data.plan);
+    } else {
+      setPlan("Error: " + (data.error || "Unknown error"));
+    }
+  } catch (err) {
+    setPlan("Failed to connect to backend server.");
+  }
+};
 
   /* MODIFY PLAN */
 
-  const handleSendModification = () => {
-    const req = modText.trim();
-    if (!req || !hasPlan) return;
+  const handleSendModification = async () => {
+  const req = modText.trim();
+  if (!req || !hasPlan) return;
 
-    setPlan((prev) => `${prev}
+  const originalPlan = plan;
+  setPlan(prev => prev + "\n\n(Modifying...)");
+  setModText("");
 
----
-Modification Request:
-- ${req}`);
+  try {
+    const response = await fetch("http://localhost:5000/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ 
+        prompt: `Here is my current study plan: \n${originalPlan}\n\nPlease modify it based on this request: ${req}` 
+      }),
+    });
 
-    setModText("");
-  };
+    const data = await response.json();
+    setPlan(data.plan || originalPlan);
+  } catch (err) {
+    setPlan(originalPlan + "\n\n[Error: Could not reach server]");
+  }
+};
 
   /* DOWNLOAD PLAN */
 
