@@ -17,23 +17,12 @@ def extract_text(pdf_path):
     return " ".join(page.extract_text() for page in reader.pages if page.extract_text())  # skip pages with no text
 
 # --- 2. CHUNK TEXT ---
-def chunk_text(text, source_name, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
-    words = text.split()
-    chunks = []
-    for i in range(0, len(words), chunk_size - overlap):  # step forward by (chunk_size - overlap) each iteration
-        chunk_words = words[i:i + chunk_size]
-        chunk_text = " ".join(chunk_words)
-        chunk_id = f"{source_name}_chunk_{i // (chunk_size - overlap)}"  # unique id per chunk e.g. "lecture1_chunk_3"
-        chunks.append({
-            "id": chunk_id,
-            "text": chunk_text,
-            "metadata": {
-                "source": source_name,  # which pdf this chunk came from
-                "chunk_index": i // (chunk_size - overlap),  # position of chunk within the document
-                "preview": chunk_text[:100]  # first 100 chars as label
-            }
-        })
-    return chunks
+"metadata": {
+    "source": source_name,
+    "chunk_index": i // (chunk_size - overlap),
+    "text": chunk_text,  # <--- ADD THIS LINE so Gemini can read the chunk later!
+    "preview": chunk_text[:100]
+}
 
 # --- 3. EMBED + UPSERT TO PINECONE ---
 model = SentenceTransformer("all-MiniLM-L6-v2")  # fast, 384-dim, great for semantic search
