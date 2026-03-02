@@ -5,3 +5,5 @@ backend/.env
 # python junk
 __pycache__/
 *.pyc
+
+backend/data/
