@@ -52,23 +52,19 @@ export default function StudyPlannerPage() {
   const trimmed = input.trim();
   if (!trimmed) return;
 
-  setPlan("Generating your plan... please wait.");
+  setPlan("Searching documents and generating plan...");
 
   try {
     const response = await fetch("http://localhost:5000/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: `Generate a study plan for: ${trimmed}` }),
+      body: JSON.stringify({ prompt: trimmed }), // Matches the 'prompt' key in Flask
     });
 
     const data = await response.json();
-    if (data.plan) {
-      setPlan(data.plan);
-    } else {
-      setPlan("Error: " + (data.error || "Unknown error"));
-    }
+    setPlan(data.plan || "Error: " + data.error);
   } catch (err) {
-    setPlan("Failed to connect to backend server.");
+    setPlan("Server connection failed. Make sure app.py is running!");
   }
 };
 
