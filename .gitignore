@@ -1,2 +1,12 @@
+<<<<<<< HEAD
 .env
 venv/
+=======
+# python venv + secrets (backend)
+backend/.venv/
+backend/.env
+
+# python junk
+__pycache__/
+*.pyc
+>>>>>>> e482b43d5007a20c2f65432e33336f49d998fc01
