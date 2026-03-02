@@ -1,46 +1,83 @@
 #!/home/yoyyii/CSE5914/project/venv/bin/python3
 import os
+from flask import Flask, request, jsonify
+from flask_cors import CORS
 from dotenv import load_dotenv
 from google import genai
+from pinecone import Pinecone
+from sentence_transformers import SentenceTransformer
 
-# Load the .env file so os.environ can see it
 load_dotenv()
 
-# 1. Initialize the client
-# It's best practice to set your API key as an environment variable
-# If you haven't done that, you can replace os.environ.get(...) with "your-api-key-here"
-api_key_value = os.environ.get("API_KEY")
+app = Flask(__name__)
+CORS(app)
 
-client = genai.Client(api_key=api_key_value)
+# --- 1. INITIALIZE CLIENTS ---
+# Gemini
+gemini_client = genai.Client(api_key=os.getenv("API_KEY"))
 
-def gpt_manager():
-    print("AI Chat Initialized. Type 'exit' or 'quit' to stop.")
-    
-    while True:
-        # 2. Take user input
-        user_input = input("\nYou: ")
+# Pinecone & Embedding Model
+pc = Pinecone(api_key=os.getenv("PINE_CONE_API_KEY"))
+index = pc.Index("study-plan")
+embed_model = SentenceTransformer("all-MiniLM-L6-v2")
+
+# --- 2. RETRIEVAL LOGIC ---
+def get_relevant_context(user_query):
+    """Finds the most relevant chunks from your uploaded PDFs."""
+    try:
+        # Convert user query to vector
+        query_vector = embed_model.encode(user_query).tolist()
         
-        if user_input.lower() in ['exit', 'quit']:
-            print("Goodbye!")
-            break
+        # Search Pinecone
+        results = index.query(
+            vector=query_vector,
+            top_k=3,
+            include_metadata=True
+        )
+        
+        # Extract text from metadata (Note: you need to make sure 'text' is in metadata)
+        # In your pinecone.py, you might need to add "text": chunk_text to the metadata dict
+        contexts = [match['metadata']['text'] for match in results['matches'] if 'text' in match['metadata']]
+        return "\n---\n".join(contexts)
+    except Exception as e:
+        print(f"Retrieval Error: {e}")
+        return ""
 
-        try:
-            response_stream = client.models.generate_content_stream(
-                model="gemini-2.5-flash", # Use a stable model name
-                contents=user_input      
-            )
+# --- 3. API ENDPOINT ---
+@app.route('/generate', methods=['POST'])
+def generate_plan():
+    data = request.json
+    user_input = data.get("prompt", "")
 
-            print("\nAI: ", end="", flush=True)
-            for chunk in response_stream:
-                print(chunk.text, end="", flush=True)
-            print() # New line after the full response is done
+    if not user_input:
+        return jsonify({"error": "No prompt provided"}), 400
 
-        except Exception as e:
-            if "429" in str(e):
-                print("\n[Quota Error]: You're sending requests too fast for the free tier.")
-                print("Please wait about 30 seconds and try again.")
-            else:
-                print(f"\nAn error occurred: {e}")
+    # Step A: Get Context from Pinecone
+    context = get_relevant_context(user_input)
+
+    # Step B: Construct RAG Prompt
+    rag_prompt = f"""
+    You are an expert study assistant. Use the provided context from the student's 
+    uploaded materials to create a highly accurate study plan. 
+    If the context doesn't contain the answer, use your general knowledge but mention 
+    that it wasn't found in the uploaded files.
+
+    CONTEXT FROM UPLOADED DOCUMENTS:
+    {context}
+
+    USER REQUEST:
+    {user_input}
+    """
+
+    try:
+        response = gemini_client.models.generate_content(
+            model="gemini-1.5-flash",
+            contents=rag_prompt
+        )
+        return jsonify({"plan": response.text})
+
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 if __name__ == "__main__":
-    gpt_manager()
+    app.run(port=5000, debug=True)
