@@ -52,32 +52,31 @@ def generate_plan():
     if not user_input:
         return jsonify({"error": "No prompt provided"}), 400
 
+    print(f"--- Processing request: {user_input[:50]}... ---")
+
     # Step A: Get Context from Pinecone
     context = get_relevant_context(user_input)
+    print(f"Context found: {len(context)} characters")
 
     # Step B: Construct RAG Prompt
     rag_prompt = f"""
-    You are an expert study assistant. Use the provided context from the student's 
-    uploaded materials to create a highly accurate study plan. 
-    If the context doesn't contain the answer, use your general knowledge but mention 
-    that it wasn't found in the uploaded files.
-
-    CONTEXT FROM UPLOADED DOCUMENTS:
-    {context}
-
-    USER REQUEST:
-    {user_input}
+    Use the following context to answer the user request.
+    CONTEXT: {context}
+    USER REQUEST: {user_input}
     """
 
     try:
+        # USE THIS EXACT STRING
         response = gemini_client.models.generate_content(
-            model="gemini-1.5-flash",
+            model="gemini-2.5-flash", 
             contents=rag_prompt
         )
+        print("Gemini response successful!")
         return jsonify({"plan": response.text})
 
     except Exception as e:
+        print(f"CRITICAL ERROR: {str(e)}") # This will print the error in your terminal
         return jsonify({"error": str(e)}), 500
-
+    
 if __name__ == "__main__":
     app.run(port=5000, debug=True)
