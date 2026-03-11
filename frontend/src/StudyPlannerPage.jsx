@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import ReactMarkdown from 'react-markdown';
 
 export default function StudyPlannerPage() {
   const [input, setInput] = useState("");
@@ -235,28 +236,24 @@ export default function StudyPlannerPage() {
 
       {/* OUTPUT SECTION */}
       <div className="bg-white border border-zinc-300 rounded-2xl shadow-sm overflow-hidden">
-        <div className="bg-slate-800 text-white px-8 py-5 flex justify-between items-center">
-          <h2 className="text-xl font-semibold">
-            3. Your Personalized Study Plan Output
-          </h2>
+  <div className="bg-slate-800 text-white px-8 py-5 flex justify-between items-center">
+    <h2 className="text-xl font-semibold">
+      3. Your Personalized Study Plan Output
+    </h2>
+    <button onClick={handleDownload} disabled={!hasPlan} className="...">
+      Download Plan
+    </button>
+  </div>
 
-          <button
-            onClick={handleDownload}
-            disabled={!hasPlan}
-            className={`border border-white rounded-lg px-4 py-2 transition ${
-              hasPlan
-                ? "hover:bg-white hover:text-slate-800"
-                : "opacity-50 cursor-not-allowed"
-            }`}
-          >
-            Download Plan
-          </button>
-        </div>
-
-        <div className="p-8 space-y-6 text-sm leading-relaxed">
-          <div className="border border-zinc-300 rounded-xl p-6 whitespace-pre-wrap">
-            {plan || "Generated plan will appear here."}
-          </div>
+  <div className="p-8 space-y-6 text-sm leading-relaxed">
+    {/* 2. INSERT THE MARKDOWN RENDERER HERE */}
+    <div className="border border-zinc-300 rounded-xl p-6 bg-white prose prose-slate max-w-none">
+      {plan ? (
+        <ReactMarkdown>{plan}</ReactMarkdown>
+      ) : (
+        <span className="text-zinc-500 italic">Generated plan will appear here.</span>
+      )}
+    </div>
 
           <div className="flex gap-4">
             <input
