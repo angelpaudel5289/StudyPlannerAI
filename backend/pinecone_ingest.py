@@ -28,9 +28,10 @@ def chunk_text(text, source_name, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
             "id": chunk_id,
             "text": chunk_text,
             "metadata": {
-                "source": source_name,  # which pdf this chunk came from
-                "chunk_index": i // (chunk_size - overlap),  # position of chunk within the document
-                "preview": chunk_text[:100]  # first 100 chars as label
+                "source": source_name,
+                "chunk_index": i // (chunk_size - overlap),
+                "text": chunk_text,  # <--- ADD THIS LINE so Gemini can read the chunk later!
+                "preview": chunk_text[:100]
             }
         })
     return chunks
