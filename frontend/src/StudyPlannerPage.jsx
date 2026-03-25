@@ -240,13 +240,20 @@ export default function StudyPlannerPage() {
     <h2 className="text-xl font-semibold">
       3. Your Personalized Study Plan Output
     </h2>
-    <button onClick={handleDownload} disabled={!hasPlan} className="...">
+    <button
+      onClick={handleDownload}
+      disabled={!hasPlan}
+      className={`border border-white rounded-lg px-4 py-2 transition ${
+        hasPlan
+          ? "hover:bg-white hover:text-slate-800"
+          : "opacity-50 cursor-not-allowed"
+      }`}
+    >
       Download Plan
     </button>
   </div>
 
   <div className="p-8 space-y-6 text-sm leading-relaxed">
-    {/* 2. INSERT THE MARKDOWN RENDERER HERE */}
     <div className="border border-zinc-300 rounded-xl p-6 bg-white prose prose-slate max-w-none">
       {plan ? (
         <ReactMarkdown>{plan}</ReactMarkdown>
@@ -254,6 +261,7 @@ export default function StudyPlannerPage() {
         <span className="text-zinc-500 italic">Generated plan will appear here.</span>
       )}
     </div>
+         
 
           <div className="flex gap-4">
             <input
