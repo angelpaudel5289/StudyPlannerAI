@@ -50,24 +50,40 @@ export default function StudyPlannerPage() {
   /* GENERATE PLAN */
 
   const handleGenerate = async () => {
-  const trimmed = input.trim();
-  if (!trimmed) return;
+    const trimmed = input.trim();
+    if (!trimmed) return;
 
-  setPlan("Searching documents and generating plan...");
+    setPlan("Searching documents and generating plan...");
 
-  try {
-    const response = await fetch("http://localhost:5000/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: trimmed }), // Matches the 'prompt' key in Flask
-    });
+    try {
+      if (files.length > 0) {
+        setPlan("Uploading files...");
+        const formData = new FormData();
+        files.forEach((f) => formData.append("files", f));
+        const uploadRes = await fetch("http://localhost:5000/upload", {
+          method: "POST",
+          body: formData,
+        });
+        if (!uploadRes.ok) {
+          const err = await uploadRes.json();
+          setPlan("Upload failed: " + (err.error || "Unknown error"));
+          return;
+        }
+        setPlan("Files uploaded. Generating plan...");
+      }
 
-    const data = await response.json();
-    setPlan(data.plan || "Error: " + data.error);
-  } catch (err) {
-    setPlan("Server connection failed. Make sure app.py is running!");
-  }
-};
+      const response = await fetch("http://localhost:5000/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: trimmed }),
+      });
+
+      const data = await response.json();
+      setPlan(data.plan || "Error: " + data.error);
+    } catch (err) {
+      setPlan("Server connection failed. Make sure gpt_manager.py is running!");
+    }
+  };
 
   /* MODIFY PLAN */
 

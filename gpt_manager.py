@@ -1,16 +1,26 @@
 #!/home/yoyyii/CSE5914/project/venv/bin/python3
 import os
-from flask import Flask, request, jsonify
-from flask_cors import CORS
+import tempfile
+from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import List
 from dotenv import load_dotenv
 from google import genai
 from pinecone import Pinecone
 from sentence_transformers import SentenceTransformer
+from pypdf import PdfReader
 
 load_dotenv()
 
-app = Flask(__name__)
-CORS(app)
+app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # --- 1. INITIALIZE CLIENTS ---
 # Gemini
@@ -27,30 +37,30 @@ def get_relevant_context(user_query):
     try:
         # Convert user query to vector
         query_vector = embed_model.encode(user_query).tolist()
-        
+
         # Search Pinecone
         results = index.query(
             vector=query_vector,
             top_k=3,
             include_metadata=True
         )
-        
-        # Extract text from metadata (Note: you need to make sure 'text' is in metadata)
-        # In your pinecone.py, you might need to add "text": chunk_text to the metadata dict
+
         contexts = [match['metadata']['text'] for match in results['matches'] if 'text' in match['metadata']]
         return "\n---\n".join(contexts)
     except Exception as e:
         print(f"Retrieval Error: {e}")
         return ""
 
-# --- 3. API ENDPOINT ---
-@app.route('/generate', methods=['POST'])
-def generate_plan():
-    data = request.json
-    user_input = data.get("prompt", "")
+# --- 3. GENERATE ENDPOINT ---
+class GenerateRequest(BaseModel):
+    prompt: str
+
+@app.post("/generate")
+async def generate_plan(body: GenerateRequest):
+    user_input = body.prompt.strip()
 
     if not user_input:
-        return jsonify({"error": "No prompt provided"}), 400
+        raise HTTPException(status_code=400, detail="No prompt provided")
 
     print(f"--- Processing request: {user_input[:50]}... ---")
 
@@ -66,17 +76,51 @@ def generate_plan():
     """
 
     try:
-        # USE THIS EXACT STRING
         response = gemini_client.models.generate_content(
-            model="gemini-2.5-flash", 
+            model="gemini-2.5-flash",
             contents=rag_prompt
         )
         print("Gemini response successful!")
-        return jsonify({"plan": response.text})
+        return {"plan": response.text}
 
     except Exception as e:
-        print(f"CRITICAL ERROR: {str(e)}") # This will print the error in your terminal
-        return jsonify({"error": str(e)}), 500
-    
-if __name__ == "__main__":
-    app.run(port=5000, debug=True)
+        print(f"CRITICAL ERROR: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+# --- 4. UPLOAD ENDPOINT ---
+def ingest_pdf(pdf_path, filename):
+    """Extracts text from a PDF, chunks it, and upserts into Pinecone."""
+    reader = PdfReader(pdf_path)
+    text = " ".join(page.extract_text() for page in reader.pages if page.extract_text())
+    words = text.split()
+    source_name = filename.replace(".pdf", "")
+    chunk_size, overlap = 400, 50
+    chunks = []
+    for i in range(0, len(words), chunk_size - overlap):
+        chunk_words = words[i:i + chunk_size]
+        chunk_text = " ".join(chunk_words)
+        chunk_id = f"{source_name}_chunk_{i // (chunk_size - overlap)}"
+        chunks.append({
+            "id": chunk_id,
+            "metadata": {"source": source_name, "text": chunk_text, "preview": chunk_text[:100]}
+        })
+    texts = [c["metadata"]["text"] for c in chunks]
+    embeddings = embed_model.encode(texts)
+    vectors = [(c["id"], embeddings[i].tolist(), c["metadata"]) for i, c in enumerate(chunks)]
+    index.upsert(vectors=vectors, batch_size=100)
+    print(f"Ingested {len(vectors)} chunks from {source_name}")
+
+@app.post("/upload")
+async def upload_files(files: List[UploadFile] = File(...)):
+    if not files:
+        raise HTTPException(status_code=400, detail="No files provided")
+    for file in files:
+        contents = await file.read()
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+            tmp.write(contents)
+            tmp_path = tmp.name
+        try:
+            ingest_pdf(tmp_path, file.filename)
+        finally:
+            os.unlink(tmp_path)
+    return {"status": "success"}

@@ -84,6 +84,7 @@ def chunk_text(text, source_name, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
             "metadata": {
                 "source": source_name,
                 "chunk_index": i // (chunk_size - overlap),
+                "text": chunk_text,
                 "preview": chunk_text[:100]
             }
         })
