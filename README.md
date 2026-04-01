@@ -22,6 +22,54 @@ study efficiently and sustainably.
 - Provide clear, time-bound study plans with checkpoints
 - Maintain transparency by linking study tasks to source material
 
+## Running the App
+
+### Prerequisites
+
+- Python 3.10+
+- Node.js 18+
+- A `.env` file in the project root with the following keys:
+
+```env
+API_KEY=your_google_gemini_api_key
+PINE_CONE_API_KEY=your_pinecone_api_key
+```
+
+### Install dependencies
+
+**Backend:**
+
+```bash
+pip install -r backend/requirements.txt
+pip install fastapi uvicorn
+```
+
+**Frontend:**
+
+```bash
+cd frontend
+npm install
+```
+
+### Start the app
+
+Open two terminals from the project root.
+
+**Terminal 1 — Backend:**
+
+```bash
+uvicorn gpt_manager:app --port 5000 --reload
+```
+
+**Terminal 2 — Frontend:**
+
+```bash
+cd frontend
+npm run dev
+```
+
+Then open the URL Vite prints (usually `http://localhost:5173`).
+
 ## Project Status
 This repository currently contains the initial project skeleton and documentation for the capstone
 project. Implementation details and code will be added incrementally.

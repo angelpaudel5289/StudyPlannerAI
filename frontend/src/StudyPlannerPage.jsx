@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from "react";
+import ReactMarkdown from 'react-markdown';
 
 export default function StudyPlannerPage() {
   const [input, setInput] = useState("");
@@ -48,42 +49,67 @@ export default function StudyPlannerPage() {
 
   /* GENERATE PLAN */
 
-  const handleGenerate = () => {
+  const handleGenerate = async () => {
     const trimmed = input.trim();
     if (!trimmed) return;
 
-    setPlan(`Study Plan for: ${trimmed}
+    setPlan("Searching documents and generating plan...");
 
-Topic 1: Foundations
-- Review core definitions
-- Watch introductory lecture videos
-- Create summary notes
+    try {
+      if (files.length > 0) {
+        setPlan("Uploading files...");
+        const formData = new FormData();
+        files.forEach((f) => formData.append("files", f));
+        const uploadRes = await fetch("http://localhost:5000/upload", {
+          method: "POST",
+          body: formData,
+        });
+        if (!uploadRes.ok) {
+          const err = await uploadRes.json();
+          setPlan("Upload failed: " + (err.error || "Unknown error"));
+          return;
+        }
+        setPlan("Files uploaded. Generating plan...");
+      }
 
-Topic 2: Deep Dive
-- Practice applied problems
-- Identify weak areas
-- Review mistakes
+      const response = await fetch("http://localhost:5000/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: trimmed }),
+      });
 
-Checkpoint:
-- Self-test after each topic`);
-
-    setModText("");
+      const data = await response.json();
+      setPlan(data.plan || "Error: " + data.error);
+    } catch (err) {
+      setPlan("Server connection failed. Make sure gpt_manager.py is running!");
+    }
   };
 
   /* MODIFY PLAN */
 
-  const handleSendModification = () => {
-    const req = modText.trim();
-    if (!req || !hasPlan) return;
+  const handleSendModification = async () => {
+  const req = modText.trim();
+  if (!req || !hasPlan) return;
 
-    setPlan((prev) => `${prev}
+  const originalPlan = plan;
+  setPlan(prev => prev + "\n\n(Modifying...)");
+  setModText("");
 
----
-Modification Request:
-- ${req}`);
+  try {
+    const response = await fetch("http://localhost:5000/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ 
+        prompt: `Here is my current study plan: \n${originalPlan}\n\nPlease modify it based on this request: ${req}` 
+      }),
+    });
 
-    setModText("");
-  };
+    const data = await response.json();
+    setPlan(data.plan || originalPlan);
+  } catch (err) {
+    setPlan(originalPlan + "\n\n[Error: Could not reach server]");
+  }
+};
 
   /* DOWNLOAD PLAN */
 
@@ -226,28 +252,32 @@ Modification Request:
 
       {/* OUTPUT SECTION */}
       <div className="bg-white border border-zinc-300 rounded-2xl shadow-sm overflow-hidden">
-        <div className="bg-slate-800 text-white px-8 py-5 flex justify-between items-center">
-          <h2 className="text-xl font-semibold">
-            3. Your Personalized Study Plan Output
-          </h2>
+  <div className="bg-slate-800 text-white px-8 py-5 flex justify-between items-center">
+    <h2 className="text-xl font-semibold">
+      3. Your Personalized Study Plan Output
+    </h2>
+    <button
+      onClick={handleDownload}
+      disabled={!hasPlan}
+      className={`border border-white rounded-lg px-4 py-2 transition ${
+        hasPlan
+          ? "hover:bg-white hover:text-slate-800"
+          : "opacity-50 cursor-not-allowed"
+      }`}
+    >
+      Download Plan
+    </button>
+  </div>
 
-          <button
-            onClick={handleDownload}
-            disabled={!hasPlan}
-            className={`border border-white rounded-lg px-4 py-2 transition ${
-              hasPlan
-                ? "hover:bg-white hover:text-slate-800"
-                : "opacity-50 cursor-not-allowed"
-            }`}
-          >
-            Download Plan
-          </button>
-        </div>
-
-        <div className="p-8 space-y-6 text-sm leading-relaxed">
-          <div className="border border-zinc-300 rounded-xl p-6 whitespace-pre-wrap">
-            {plan || "Generated plan will appear here."}
-          </div>
+  <div className="p-8 space-y-6 text-sm leading-relaxed">
+    <div className="border border-zinc-300 rounded-xl p-6 bg-white prose prose-slate max-w-none">
+      {plan ? (
+        <ReactMarkdown>{plan}</ReactMarkdown>
+      ) : (
+        <span className="text-zinc-500 italic">Generated plan will appear here.</span>
+      )}
+    </div>
+         
 
           <div className="flex gap-4">
             <input
