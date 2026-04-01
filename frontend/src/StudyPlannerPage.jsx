@@ -60,7 +60,8 @@ export default function StudyPlannerPage() {
         setPlan("Uploading files...");
         const formData = new FormData();
         files.forEach((f) => formData.append("files", f));
-        const uploadRes = await fetch("http://localhost:5000/upload", {
+        
+        const uploadRes = await fetch("http://localhost:8000/upload", {
           method: "POST",
           body: formData,
         });
@@ -72,7 +73,7 @@ export default function StudyPlannerPage() {
         setPlan("Files uploaded. Generating plan...");
       }
 
-      const response = await fetch("http://localhost:5000/generate", {
+      const response = await fetch("http://localhost:8000/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: trimmed }),
@@ -96,7 +97,7 @@ export default function StudyPlannerPage() {
   setModText("");
 
   try {
-    const response = await fetch("http://localhost:5000/generate", {
+    const response = await fetch("http://localhost:8000/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ 
