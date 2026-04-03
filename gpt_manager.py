@@ -13,6 +13,8 @@ from google import genai
 from pinecone import Pinecone
 from pydantic import BaseModel
 from pypdf import PdfReader
+from docx import Document
+from pptx import Presentation
 from sentence_transformers import SentenceTransformer
 
 load_dotenv()
@@ -52,6 +54,8 @@ pc = Pinecone(api_key=os.getenv("PINECONE_API_KEY"))
 index = pc.Index("study-plan")
 embed_model = SentenceTransformer("all-MiniLM-L6-v2")
 
+SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".pptx"}
+
 
 # ---------------------------
 # HELPERS
@@ -67,8 +71,8 @@ def normalize_text(value) -> str:
     return " ".join(value.split())
 
 
-def extract_text_from_pdf(pdf_path: str) -> str:
-    reader = PdfReader(pdf_path)
+def extract_text_from_pdf(file_path: str) -> str:
+    reader = PdfReader(file_path)
     texts = []
 
     for page in reader.pages:
@@ -77,6 +81,51 @@ def extract_text_from_pdf(pdf_path: str) -> str:
             texts.append(page_text)
 
     return " ".join(texts)
+
+
+def extract_text_from_docx(file_path: str) -> str:
+    doc = Document(file_path)
+    texts = []
+
+    for paragraph in doc.paragraphs:
+        if paragraph.text.strip():
+            texts.append(paragraph.text.strip())
+
+    for table in doc.tables:
+        for row in table.rows:
+            row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
+            if row_text:
+                texts.append(row_text)
+
+    return " ".join(texts)
+
+
+def extract_text_from_pptx(file_path: str) -> str:
+    prs = Presentation(file_path)
+    texts = []
+
+    for slide in prs.slides:
+        slide_text = []
+        for shape in slide.shapes:
+            if hasattr(shape, "text") and shape.text and shape.text.strip():
+                slide_text.append(shape.text.strip())
+        if slide_text:
+            texts.append(" ".join(slide_text))
+
+    return " ".join(texts)
+
+
+def extract_text(file_path: str) -> str:
+    ext = Path(file_path).suffix.lower()
+
+    if ext == ".pdf":
+        return extract_text_from_pdf(file_path)
+    if ext == ".docx":
+        return extract_text_from_docx(file_path)
+    if ext == ".pptx":
+        return extract_text_from_pptx(file_path)
+
+    raise ValueError(f"Unsupported file type: {ext}")
 
 
 def chunk_text(
@@ -138,11 +187,14 @@ def get_relevant_context(user_query: str):
             source_name = metadata.get("source")
             text = metadata.get("text", "")
             preview = metadata.get("preview", "")
-            file_name = metadata.get("file_name", f"{source_name}.pdf" if source_name else None)
+            file_name = metadata.get("file_name")
             file_url = metadata.get("file_url")
 
             if not source_name or not text:
                 continue
+
+            if not file_name:
+                file_name = source_name
 
             if not file_url and file_name:
                 encoded_file_name = quote(file_name)
@@ -223,9 +275,6 @@ USER REQUEST:
             contents=rag_prompt
         )
 
-        print("USING UPDATED BACKEND")
-        print("DEBUG SOURCES:", sources)
-
         return {
             "plan": response.text or "",
             "sources": sources
@@ -240,9 +289,13 @@ USER REQUEST:
 # INGESTION
 # ---------------------------
 
-def ingest_pdf(pdf_path: str, filename: str, file_url: str):
-    text = normalize_text(extract_text_from_pdf(pdf_path))
-    source_name = filename.replace(".pdf", "")
+def ingest_file(file_path: str, filename: str, file_url: str):
+    text = normalize_text(extract_text(file_path))
+    source_name = Path(filename).stem
+
+    if not text:
+        print(f"No extractable text found for {filename}")
+        return
 
     chunks = chunk_text(text, source_name, filename, file_url)
 
@@ -259,7 +312,7 @@ def ingest_pdf(pdf_path: str, filename: str, file_url: str):
     ]
 
     index.upsert(vectors=vectors, batch_size=100)
-    print(f"Ingested {len(vectors)} chunks from {source_name}")
+    print(f"Ingested {len(vectors)} chunks from {filename}")
 
 
 # ---------------------------
@@ -272,8 +325,13 @@ async def upload_files(files: List[UploadFile] = File(...)):
         raise HTTPException(status_code=400, detail="No files provided")
 
     for file in files:
-        if not file.filename.lower().endswith(".pdf"):
-            raise HTTPException(status_code=400, detail=f"{file.filename} is not a PDF")
+        ext = Path(file.filename).suffix.lower()
+
+        if ext not in SUPPORTED_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{file.filename} is not a supported file type"
+            )
 
         contents = await file.read()
 
@@ -284,6 +342,6 @@ async def upload_files(files: List[UploadFile] = File(...)):
             f.write(contents)
 
         file_url = f"/uploaded-files/{quote(safe_name)}"
-        ingest_pdf(str(save_path), safe_name, file_url)
+        ingest_file(str(save_path), safe_name, file_url)
 
     return {"status": "success"}
