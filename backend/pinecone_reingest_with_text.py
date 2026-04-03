@@ -41,16 +41,24 @@ def chunk_text(text: str, source_name: str, chunk_size=CHUNK_SIZE, overlap=CHUNK
     words = text.split()
     chunks = []
     step = chunk_size - overlap
+
     for i in range(0, len(words), step):
         chunk_words = words[i : i + chunk_size]
         chunk_str = normalize_text(" ".join(chunk_words))
+
+        if not chunk_str:
+            continue
+
         chunk_id = f"{source_name}_chunk_{i // step}"
+
         chunks.append(
             {
                 "id": chunk_id,
                 "text": chunk_str,
                 "metadata": {
                     "source": source_name,
+                    "file_name": f"{source_name}.pdf",
+                    "file_url": f"/files/{source_name}.pdf",
                     "chunk_index": i // step,
                     "preview": chunk_str[:200],
                     "text": chunk_str,
@@ -132,3 +140,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
