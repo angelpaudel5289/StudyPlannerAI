@@ -13,7 +13,25 @@ export default function StudyPlannerPage() {
 
   const fileInputRef = useRef(null);
 
-  const hasPlan = useMemo(() => Boolean(plan && plan.trim()), [plan]);
+  const hasPlan = useMemo(() => {
+    const trimmed = (plan || "").trim();
+    if (!trimmed) return false;
+
+    const nonPlanPrefixes = [
+      "Searching documents and generating plan...",
+      "Uploading files...",
+      "Files uploaded. Generating plan...",
+      "Server connection failed.",
+      "Error:",
+      "Upload failed:",
+    ];
+
+    if (nonPlanPrefixes.some((prefix) => trimmed.startsWith(prefix))) {
+      return false;
+    }
+
+    return !trimmed.includes("[Error:");
+  }, [plan]);
 
   // One session_id per browser session (persisted across refresh via localStorage)
   const [sessionId] = useState(() => {
@@ -133,6 +151,8 @@ export default function StudyPlannerPage() {
         setPlan("Uploading files...");
         const formData = new FormData();
         files.forEach((f) => formData.append("files", f));
+        formData.append("session_id", sessionId);
+        formData.append("course_hint", trimmed);
 
         const uploadRes = await fetch(`${API_BASE_URL}/upload`, {
           method: "POST",
@@ -141,7 +161,7 @@ export default function StudyPlannerPage() {
 
         if (!uploadRes.ok) {
           const err = await uploadRes.json();
-          setPlan("Upload failed: " + (err.detail || "Unknown error"));
+          setPlan("Upload failed: " + (err.detail || err.error || "Unknown error"));
           return;
         }
 
@@ -156,7 +176,11 @@ export default function StudyPlannerPage() {
 
       const data = await response.json();
 
-      setPlan(data.plan || "Error: " + data.detail);
+      if (!response.ok) {
+        setPlan("Error: " + (data.detail || data.error || "Unknown error"));
+        return;
+      }
+      setPlan(data.plan || "Error: Empty response from server.");
       setSources(data.sources || []);
     } catch (err) {
       setPlan("Server connection failed. Make sure gpt_manager.py is running!");
@@ -166,7 +190,7 @@ export default function StudyPlannerPage() {
 
   const handleResetConversation = async () => {
     try {
-      await fetch("http://localhost:5000/reset_session", {
+      await fetch(`${API_BASE_URL}/reset_session`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_id: sessionId }),
@@ -183,23 +207,8 @@ export default function StudyPlannerPage() {
   /* MODIFY PLAN */
 
   const handleSendModification = async () => {
-  const req = modText.trim();
-  if (!req || !hasPlan) return;
-
-  const originalPlan = plan;
-  setPlan(prev => prev + "\n\n(Modifying...)");
-  setModText("");
-
-  try {
-    const response = await fetch("http://localhost:5000/generate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ 
-        // Rely on backend session memory for continuity; only send the modification request.
-        prompt: req,
-        session_id: sessionId,
-      }),
-    });
+    const req = modText.trim();
+    if (!req || !hasPlan) return;
 
     const originalPlan = plan;
     setPlan((prev) => `${prev}\n\n(Modifying...)`);
@@ -210,18 +219,25 @@ export default function StudyPlannerPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          prompt: `Here is my current study plan:\n${originalPlan}\n\nPlease modify it based on this request: ${req}`,
+          prompt: req,
+          session_id: sessionId,
         }),
       });
 
       const data = await response.json();
-      setPlan(data.plan || originalPlan);
+      if (!response.ok) {
+        setPlan(originalPlan + "\n\n[Error: " + (data.detail || data.error || "Unknown error") + "]");
+        return;
+      }
+      setPlan(data.plan || originalPlan + "\n\n[Error: Empty response from server]");
       setSources(data.sources || []);
       setActiveSourceId(null);
     } catch (err) {
-      setPlan(`${originalPlan}\n\n[Error: Could not reach server]`);
+      setPlan(originalPlan + "\n\n[Error: Could not reach server]");
     }
   };
+
+  /* DOWNLOAD PLAN */
 
   const handleDownload = () => {
     if (!hasPlan) return;
