@@ -8,10 +8,14 @@ from sentence_transformers import SentenceTransformer
 load_dotenv()
 
 # ---- CONFIG ----
-PINECONE_API_KEY = os.getenv("PINECONE_API_KEY")
+PINECONE_API_KEY = os.getenv("PINECONE_API_KEY") or os.getenv("PINE_CONE_API_KEY")
 INDEX_NAME = "study-plan"
 CHUNK_SIZE = 400
 CHUNK_OVERLAP = 50
+COURSE_FOLDERS = [
+    {"course_id": "cse3461", "folder": "./data"},
+    {"course_id": "cse5526", "folder": "./NeuralNetwork_data"},
+]
 
 assert PINECONE_API_KEY, "Missing PINECONE_API_KEY in .env"
 
@@ -37,7 +41,7 @@ def normalize_text(value) -> str:
     return " ".join(value.split())
 
 
-def chunk_text(text: str, source_name: str, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
+def chunk_text(text: str, source_name: str, course_id: str, chunk_size=CHUNK_SIZE, overlap=CHUNK_OVERLAP):
     words = text.split()
     chunks = []
     step = chunk_size - overlap
@@ -50,6 +54,7 @@ def chunk_text(text: str, source_name: str, chunk_size=CHUNK_SIZE, overlap=CHUNK
                 "id": chunk_id,
                 "text": chunk_str,
                 "metadata": {
+                    "course_id": course_id,
                     "source": source_name,
                     "chunk_index": i // step,
                     "preview": chunk_str[:200],
@@ -90,44 +95,52 @@ def main():
     pc = Pinecone(api_key=PINECONE_API_KEY)
     index = pc.Index(INDEX_NAME)
 
-    pdf_folder = "./data"
-    if not os.path.isdir(pdf_folder):
-        raise FileNotFoundError(f"Expected folder {pdf_folder} (relative to backend/)")
+    for course_config in COURSE_FOLDERS:
+        course_id = course_config["course_id"]
+        pdf_folder = course_config["folder"]
 
-    for filename in sorted(os.listdir(pdf_folder)):
-        if not filename.lower().endswith(".pdf"):
-            continue
+        if not os.path.isdir(pdf_folder):
+            raise FileNotFoundError(f"Expected folder {pdf_folder} (relative to backend/)")
 
-        pdf_path = os.path.join(pdf_folder, filename)
-        source_name = os.path.splitext(os.path.basename(pdf_path))[0]
+        print(f"Re-ingesting course {course_id} from {pdf_folder}...")
 
-        print(f"Processing {filename}...")
-
-        try:
-            text = normalize_text(extract_text(pdf_path))
-            if not text:
-                print(f"Skipping {filename} (no extractable text).")
+        for filename in sorted(os.listdir(pdf_folder)):
+            if not filename.lower().endswith(".pdf"):
                 continue
 
-            chunks = chunk_text(text, source_name)
-            valid_chunks = [
-                chunk
-                for chunk in chunks
-                if isinstance(chunk.get("text"), str) and chunk["text"].strip()
-            ]
-            if not valid_chunks:
-                print(f"Skipping {filename} (no valid text chunks).")
-                continue
+            pdf_path = os.path.join(pdf_folder, filename)
+            source_name = os.path.splitext(os.path.basename(pdf_path))[0]
 
-            vectors = build_vectors(model, valid_chunks, filename)
-            if not vectors:
-                print(f"Skipping {filename} (no embeddable chunks).")
-                continue
+            print(f"Processing {filename} into namespace {course_id}...")
 
-            index.upsert(vectors=vectors, batch_size=100)
-            print(f"Upserted {len(vectors)} chunks (with full text) from {source_name}")
-        except Exception as exc:
-            print(f"Skipping {filename} due to error: {exc}")
+            try:
+                text = normalize_text(extract_text(pdf_path))
+                if not text:
+                    print(f"Skipping {filename} (no extractable text).")
+                    continue
+
+                chunks = chunk_text(text, source_name, course_id)
+                valid_chunks = [
+                    chunk
+                    for chunk in chunks
+                    if isinstance(chunk.get("text"), str) and chunk["text"].strip()
+                ]
+                if not valid_chunks:
+                    print(f"Skipping {filename} (no valid text chunks).")
+                    continue
+
+                vectors = build_vectors(model, valid_chunks, filename)
+                if not vectors:
+                    print(f"Skipping {filename} (no embeddable chunks).")
+                    continue
+
+                index.upsert(vectors=vectors, batch_size=100, namespace=course_id)
+                print(
+                    f"Upserted {len(vectors)} chunks (with full text) from {source_name} "
+                    f"into namespace {course_id}"
+                )
+            except Exception as exc:
+                print(f"Skipping {filename} due to error: {exc}")
 
 
 if __name__ == "__main__":

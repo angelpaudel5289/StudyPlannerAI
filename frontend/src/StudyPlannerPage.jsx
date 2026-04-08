@@ -9,7 +9,25 @@ export default function StudyPlannerPage() {
 
   const fileInputRef = useRef(null);
 
-  const hasPlan = useMemo(() => Boolean(plan && plan.trim()), [plan]);
+  const hasPlan = useMemo(() => {
+    const trimmed = (plan || "").trim();
+    if (!trimmed) return false;
+
+    const nonPlanPrefixes = [
+      "Searching documents and generating plan...",
+      "Uploading files...",
+      "Files uploaded. Generating plan...",
+      "Server connection failed.",
+      "Error:",
+      "Upload failed:",
+    ];
+
+    if (nonPlanPrefixes.some((prefix) => trimmed.startsWith(prefix))) {
+      return false;
+    }
+
+    return !trimmed.includes("[Error:");
+  }, [plan]);
 
   // One session_id per browser session (persisted across refresh via localStorage)
   const [sessionId] = useState(() => {
@@ -73,13 +91,15 @@ export default function StudyPlannerPage() {
         setPlan("Uploading files...");
         const formData = new FormData();
         files.forEach((f) => formData.append("files", f));
+        formData.append("session_id", sessionId);
+        formData.append("course_hint", trimmed);
         const uploadRes = await fetch("http://localhost:5000/upload", {
           method: "POST",
           body: formData,
         });
         if (!uploadRes.ok) {
           const err = await uploadRes.json();
-          setPlan("Upload failed: " + (err.error || "Unknown error"));
+          setPlan("Upload failed: " + (err.detail || err.error || "Unknown error"));
           return;
         }
         setPlan("Files uploaded. Generating plan...");
@@ -92,7 +112,11 @@ export default function StudyPlannerPage() {
       });
 
       const data = await response.json();
-      setPlan(data.plan || "Error: " + data.error);
+      if (!response.ok) {
+        setPlan("Error: " + (data.detail || data.error || "Unknown error"));
+        return;
+      }
+      setPlan(data.plan || "Error: Empty response from server.");
     } catch (err) {
       setPlan("Server connection failed. Make sure gpt_manager.py is running!");
     }
@@ -136,7 +160,11 @@ export default function StudyPlannerPage() {
     });
 
     const data = await response.json();
-    setPlan(data.plan || originalPlan);
+    if (!response.ok) {
+      setPlan(originalPlan + "\n\n[Error: " + (data.detail || data.error || "Unknown error") + "]");
+      return;
+    }
+    setPlan(data.plan || originalPlan + "\n\n[Error: Empty response from server]");
   } catch (err) {
     setPlan(originalPlan + "\n\n[Error: Could not reach server]");
   }
