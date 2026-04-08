@@ -4,7 +4,7 @@ import tempfile
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from typing import List
+from typing import Dict, List, Literal
 from dotenv import load_dotenv
 from google import genai
 from pinecone import Pinecone
@@ -31,6 +31,41 @@ pc = Pinecone(api_key=os.getenv("PINE_CONE_API_KEY"))
 index = pc.Index("study-plan")
 embed_model = SentenceTransformer("all-MiniLM-L6-v2")
 
+# --- 2.5. LIGHTWEIGHT IN-MEMORY CONVERSATION STORE ---
+# NOTE: This is intentionally in-memory. It will reset on server restart and is not shared across workers.
+ConversationRole = Literal["user", "assistant"]
+ConversationTurn = Dict[str, str]  # {"role": "user"|"assistant", "content": "..."}
+conversation_store: Dict[str, List[ConversationTurn]] = {}
+
+def get_conversation_history(session_id: str) -> List[ConversationTurn]:
+    return conversation_store.get(session_id, [])
+
+def append_to_conversation(session_id: str, role: ConversationRole, content: str) -> None:
+    if not session_id:
+        return
+    if role not in ("user", "assistant"):
+        return
+    conversation_store.setdefault(session_id, []).append({"role": role, "content": content})
+
+def format_history_for_prompt(history: List[ConversationTurn], max_turns: int = 6) -> str:
+    if not history:
+        return "(no prior conversation)"
+
+    recent = history[-max_turns:]
+    lines: List[str] = []
+    for turn in recent:
+        role = turn.get("role", "")
+        content = (turn.get("content") or "").strip()
+        if not content:
+            continue
+        if role == "user":
+            lines.append(f"User: {content}")
+        elif role == "assistant":
+            lines.append(f"Assistant: {content}")
+        else:
+            lines.append(f"{role}: {content}")
+    return "\n".join(lines) if lines else "(no prior conversation)"
+
 # --- 2. RETRIEVAL LOGIC ---
 def get_relevant_context(user_query):
     """Finds the most relevant chunks from your uploaded PDFs."""
@@ -54,26 +89,42 @@ def get_relevant_context(user_query):
 # --- 3. GENERATE ENDPOINT ---
 class GenerateRequest(BaseModel):
     prompt: str
+    session_id: str
 
 @app.post("/generate")
 async def generate_plan(body: GenerateRequest):
-    user_input = body.prompt.strip()
+    session_id = (body.session_id or "").strip()
+    user_input = (body.prompt or "").strip()
 
+    if not session_id:
+        raise HTTPException(status_code=400, detail="No session_id provided")
     if not user_input:
         raise HTTPException(status_code=400, detail="No prompt provided")
 
     print(f"--- Processing request: {user_input[:50]}... ---")
 
+    # Step 0: Get recent conversation memory
+    history = get_conversation_history(session_id)
+    formatted_history = format_history_for_prompt(history, max_turns=6)
+
     # Step A: Get Context from Pinecone
     context = get_relevant_context(user_input)
     print(f"Context found: {len(context)} characters")
 
-    # Step B: Construct RAG Prompt
-    rag_prompt = f"""
-    Use the following context to answer the user request.
-    CONTEXT: {context}
-    USER REQUEST: {user_input}
-    """
+    # Step B: Construct Prompt (system + memory + retrieval + user request)
+    rag_prompt = f"""You are an AI study planner assistant. Use the conversation history and retrieved course materials to answer the user. If prior conversation changes the meaning of the new request, use that context.
+
+Conversation history:
+{formatted_history}
+
+Retrieved course context:
+{context}
+
+Current user request:
+{user_input}
+
+Return a helpful response.
+"""
 
     try:
         response = gemini_client.models.generate_content(
@@ -81,11 +132,30 @@ async def generate_plan(body: GenerateRequest):
             contents=rag_prompt
         )
         print("Gemini response successful!")
-        return {"plan": response.text}
+        assistant_text = (response.text or "").strip()
+
+        # Step C: Persist turns to session memory
+        append_to_conversation(session_id, "user", user_input)
+        append_to_conversation(session_id, "assistant", assistant_text)
+
+        return {"plan": assistant_text}
 
     except Exception as e:
         print(f"CRITICAL ERROR: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
+
+# --- 3.5 RESET SESSION ENDPOINT ---
+class ResetSessionRequest(BaseModel):
+    session_id: str
+
+@app.post("/reset_session")
+async def reset_session(body: ResetSessionRequest):
+    session_id = (body.session_id or "").strip()
+    if not session_id:
+        raise HTTPException(status_code=400, detail="No session_id provided")
+    existed = session_id in conversation_store
+    conversation_store.pop(session_id, None)
+    return {"status": "success", "reset": True, "existed": existed}
 
 # --- 4. UPLOAD ENDPOINT ---
 def ingest_pdf(pdf_path, filename):
