@@ -64,11 +64,32 @@ COURSE_KEYWORDS = {
         "ssl",
         "contrastive",
     ],
+    "cse2431": [
+        "cse2431",
+        "cse 2431",
+        "systems ii",
+        "system ii",
+        "operating systems",
+        "os",
+        "process",
+        "processes",
+        "cpu scheduling",
+        "threads",
+        "virtual memory",
+        "paging",
+        "memory hierarchy",
+        "concurrency",
+        "io",
+        "file system",
+        "midterm review",
+        "final review",
+    ],
 }
 
 COURSE_DISPLAY_NAMES = {
     "cse3461": "CSE 3461",
     "cse5526": "CSE 5526",
+    "cse2431": "CSE 2431",
 }
 
 # --- 2.5. LIGHTWEIGHT IN-MEMORY CONVERSATION STORE ---
