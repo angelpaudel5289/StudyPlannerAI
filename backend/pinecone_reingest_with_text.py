@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -19,6 +20,7 @@ SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".pptx"}
 COURSE_FOLDERS = [
     {"course_id": "cse3461", "folder": "./data"},
     {"course_id": "cse5526", "folder": "./NeuralNetwork_data"},
+    {"course_id": "cse2431", "folder": "./System2_notes"},
 ]
 
 assert PINECONE_API_KEY, "Missing PINECONE_API_KEY in .env"
@@ -156,10 +158,22 @@ def main():
     model = SentenceTransformer("all-MiniLM-L6-v2")
     pc = Pinecone(api_key=PINECONE_API_KEY)
     index = pc.Index(INDEX_NAME)
+    selected_course_ids = {arg.strip().lower() for arg in sys.argv[1:] if arg.strip()}
+
+    if selected_course_ids:
+        valid_course_ids = {course_config["course_id"] for course_config in COURSE_FOLDERS}
+        unknown_course_ids = sorted(selected_course_ids - valid_course_ids)
+        if unknown_course_ids:
+            available = ", ".join(sorted(valid_course_ids))
+            unknown = ", ".join(unknown_course_ids)
+            raise ValueError(f"Unknown course id(s): {unknown}. Available course ids: {available}")
 
     for course_config in COURSE_FOLDERS:
         course_id = course_config["course_id"]
         folder = course_config["folder"]
+
+        if selected_course_ids and course_id not in selected_course_ids:
+            continue
 
         if not os.path.isdir(folder):
             raise FileNotFoundError(f"Expected folder {folder} (relative to backend/)")
