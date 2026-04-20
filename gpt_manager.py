@@ -1,15 +1,21 @@
-#!/home/yoyyii/CSE5914/project/venv/bin/python3
+#!/usr/bin/env python3
+
 import os
 import tempfile
+from pathlib import Path
+from typing import Dict, List, Literal
+from urllib.parse import quote
+from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from typing import Dict, List, Literal
-from dotenv import load_dotenv
+from fastapi.staticfiles import StaticFiles
 from google import genai
 from pinecone import Pinecone
-from sentence_transformers import SentenceTransformer
+from pydantic import BaseModel
 from pypdf import PdfReader
+from docx import Document
+from pptx import Presentation
+from sentence_transformers import SentenceTransformer
 
 load_dotenv()
 
@@ -22,12 +28,29 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# --- 1. INITIALIZE CLIENTS ---
-# Gemini
-gemini_client = genai.Client(api_key=os.getenv("API_KEY"))
+# ---------------------------
+# FILE STORAGE
+# ---------------------------
 
-# Pinecone & Embedding Model
-pc = Pinecone(api_key=os.getenv("PINE_CONE_API_KEY"))
+BASE_DIR = Path(__file__).resolve().parent
+UPLOAD_DIR = BASE_DIR / "uploaded_files"
+DATA_DIR = BASE_DIR / "backend" / "data"
+
+UPLOAD_DIR.mkdir(exist_ok=True)
+
+if DATA_DIR.exists():
+    app.mount("/files", StaticFiles(directory=str(DATA_DIR)), name="files")
+else:
+    app.mount("/files", StaticFiles(directory=str(UPLOAD_DIR)), name="files")
+
+app.mount("/uploaded-files", StaticFiles(directory=str(UPLOAD_DIR)), name="uploaded-files")
+
+# ---------------------------
+# INITIALIZE CLIENTS
+# ---------------------------
+
+gemini_client = genai.Client(api_key=os.getenv("API_KEY"))
+pc = Pinecone(api_key=os.getenv("PINECONE_API_KEY"))
 index = pc.Index("study-plan")
 embed_model = SentenceTransformer("all-MiniLM-L6-v2")
 
@@ -70,26 +93,77 @@ def format_history_for_prompt(history: List[ConversationTurn], max_turns: int = 
 def get_relevant_context(user_query):
     """Finds the most relevant chunks from your uploaded PDFs."""
     try:
-        # Convert user query to vector
         query_vector = embed_model.encode(user_query).tolist()
 
-        # Search Pinecone
         results = index.query(
             vector=query_vector,
-            top_k=3,
+            top_k=5,
             include_metadata=True
         )
 
-        contexts = [match['metadata']['text'] for match in results['matches'] if 'text' in match['metadata']]
-        return "\n---\n".join(contexts)
+        matches = results.get("matches", [])
+
+        sources = []
+        source_ids = {}
+        context_parts = []
+
+        for match in matches:
+            metadata = match.get("metadata", {})
+            source_name = metadata.get("source")
+            text = metadata.get("text", "")
+            preview = metadata.get("preview", "")
+            file_name = metadata.get("file_name")
+            file_url = metadata.get("file_url")
+
+            if not source_name or not text:
+                continue
+
+            if not file_name:
+                file_name = source_name
+
+            if not file_url and file_name:
+                encoded_file_name = quote(file_name)
+                file_url = f"/files/{encoded_file_name}"
+
+            if source_name not in source_ids:
+                source_id = len(sources) + 1
+                source_ids[source_name] = source_id
+                sources.append({
+                    "id": source_id,
+                    "source": source_name,
+                    "file_name": file_name,
+                    "file_url": file_url,
+                    "preview": preview or text[:180]
+                })
+
+            source_id = source_ids[source_name]
+            context_parts.append(f"[Source {source_id}: {source_name}]\n{text}")
+
+        return {
+            "context": "\n\n---\n\n".join(context_parts),
+            "sources": sources
+        }
+
     except Exception as e:
         print(f"Retrieval Error: {e}")
-        return ""
+        return {
+            "context": "",
+            "sources": []
+        }
 
-# --- 3. GENERATE ENDPOINT ---
+
+# ---------------------------
+# REQUEST MODEL
+# ---------------------------
+
 class GenerateRequest(BaseModel):
     prompt: str
     session_id: str
+
+
+# ---------------------------
+# GENERATE
+# ---------------------------
 
 @app.post("/generate")
 async def generate_plan(body: GenerateRequest):
@@ -101,18 +175,23 @@ async def generate_plan(body: GenerateRequest):
     if not user_input:
         raise HTTPException(status_code=400, detail="No prompt provided")
 
-    print(f"--- Processing request: {user_input[:50]}... ---")
+print(f"--- Processing request: {user_input[:50]}... ---")
 
-    # Step 0: Get recent conversation memory
     history = get_conversation_history(session_id)
     formatted_history = format_history_for_prompt(history, max_turns=6)
 
-    # Step A: Get Context from Pinecone
-    context = get_relevant_context(user_input)
+    retrieval_data = get_relevant_context(user_input)
+    context = retrieval_data["context"]
+    sources = retrieval_data["sources"]
     print(f"Context found: {len(context)} characters")
 
-    # Step B: Construct Prompt (system + memory + retrieval + user request)
-    rag_prompt = f"""You are an AI study planner assistant. Use the conversation history and retrieved course materials to answer the user. If prior conversation changes the meaning of the new request, use that context.
+    rag_prompt = f"""You are an AI study planner assistant. Use the conversation history and retrieved course materials to answer the user.
+
+Rules:
+- Cite supporting statements inline like [1] or [2].
+- Only use source numbers that appear in the context.
+- Do not invent citations.
+- If the context is insufficient, say so clearly.
 
 Conversation history:
 {formatted_history}
@@ -122,8 +201,7 @@ Retrieved course context:
 
 Current user request:
 {user_input}
-
-Return a helpful response.
+"""
 """
 
     try:
@@ -131,20 +209,22 @@ Return a helpful response.
             model="gemini-2.5-flash",
             contents=rag_prompt
         )
-        print("Gemini response successful!")
+print("Gemini response successful!")
         assistant_text = (response.text or "").strip()
 
-        # Step C: Persist turns to session memory
         append_to_conversation(session_id, "user", user_input)
         append_to_conversation(session_id, "assistant", assistant_text)
 
-        return {"plan": assistant_text}
+        return {"plan": assistant_text, "sources": sources}
 
     except Exception as e:
-        print(f"CRITICAL ERROR: {str(e)}")
+        print(f"Generation error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
-# --- 3.5 RESET SESSION ENDPOINT ---
+# ---------------------------
+# RESET SESSION
+# ---------------------------
+
 class ResetSessionRequest(BaseModel):
     session_id: str
 
@@ -157,40 +237,63 @@ async def reset_session(body: ResetSessionRequest):
     conversation_store.pop(session_id, None)
     return {"status": "success", "reset": True, "existed": existed}
 
-# --- 4. UPLOAD ENDPOINT ---
-def ingest_pdf(pdf_path, filename):
-    """Extracts text from a PDF, chunks it, and upserts into Pinecone."""
-    reader = PdfReader(pdf_path)
-    text = " ".join(page.extract_text() for page in reader.pages if page.extract_text())
-    words = text.split()
-    source_name = filename.replace(".pdf", "")
-    chunk_size, overlap = 400, 50
-    chunks = []
-    for i in range(0, len(words), chunk_size - overlap):
-        chunk_words = words[i:i + chunk_size]
-        chunk_text = " ".join(chunk_words)
-        chunk_id = f"{source_name}_chunk_{i // (chunk_size - overlap)}"
-        chunks.append({
-            "id": chunk_id,
-            "metadata": {"source": source_name, "text": chunk_text, "preview": chunk_text[:100]}
-        })
+
+# ---------------------------
+# INGESTION
+# ---------------------------
+
+def ingest_file(file_path: str, filename: str, file_url: str):
+    text = normalize_text(extract_text(file_path))
+    source_name = Path(filename).stem
+
+    if not text:
+        print(f"No extractable text found for {filename}")
+        return
+
+    chunks = chunk_text(text, source_name, filename, file_url)
+
+    if not chunks:
+        print(f"No chunks found for {source_name}")
+        return
     texts = [c["metadata"]["text"] for c in chunks]
     embeddings = embed_model.encode(texts)
-    vectors = [(c["id"], embeddings[i].tolist(), c["metadata"]) for i, c in enumerate(chunks)]
+
+    vectors = [
+        (c["id"], embeddings[i].tolist(), c["metadata"])
+        for i, c in enumerate(chunks)
+    ]
+
     index.upsert(vectors=vectors, batch_size=100)
-    print(f"Ingested {len(vectors)} chunks from {source_name}")
+    print(f"Ingested {len(vectors)} chunks from {filename}")
+
+
+# ---------------------------
+# UPLOAD
+# ---------------------------
 
 @app.post("/upload")
 async def upload_files(files: List[UploadFile] = File(...)):
     if not files:
         raise HTTPException(status_code=400, detail="No files provided")
+
     for file in files:
+        ext = Path(file.filename).suffix.lower()
+
+        if ext not in SUPPORTED_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"{file.filename} is not a supported file type"
+            )
+
         contents = await file.read()
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
-            tmp.write(contents)
-            tmp_path = tmp.name
-        try:
-            ingest_pdf(tmp_path, file.filename)
-        finally:
-            os.unlink(tmp_path)
+
+        safe_name = Path(file.filename).name
+        save_path = UPLOAD_DIR / safe_name
+
+        with open(save_path, "wb") as f:
+            f.write(contents)
+
+        file_url = f"/uploaded-files/{quote(safe_name)}"
+        ingest_file(str(save_path), safe_name, file_url)
+
     return {"status": "success"}
