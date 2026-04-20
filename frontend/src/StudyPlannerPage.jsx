@@ -1,6 +1,16 @@
 import { useMemo, useRef, useState } from "react";
 import ReactMarkdown from 'react-markdown';
 
+const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".pptx"];
+const ACCEPTED_FILE_INPUT = [
+  ".pdf",
+  ".docx",
+  ".pptx",
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+].join(",");
+
 export default function StudyPlannerPage() {
   const [input, setInput] = useState("");
   const [plan, setPlan] = useState(null);
@@ -55,9 +65,22 @@ export default function StudyPlannerPage() {
   const onFilesSelected = (e) => {
     const selected = Array.from(e.target.files || []);
     if (selected.length === 0) return;
+    const validFiles = selected.filter((file) => {
+      const loweredName = file.name.toLowerCase();
+      return ACCEPTED_EXTENSIONS.some((extension) => loweredName.endsWith(extension));
+    });
+
+    if (validFiles.length !== selected.length) {
+      setPlan("One or more files are not in a supported format. Please upload PDF, DOCX, or PPTX files.");
+    }
+
+    if (validFiles.length === 0) {
+      e.target.value = "";
+      return;
+    }
 
     setFiles((prev) => {
-      const combined = [...prev, ...selected];
+      const combined = [...prev, ...validFiles];
       const map = new Map();
       combined.forEach((file) =>
         map.set(`${file.name}-${file.size}`, file)
@@ -343,6 +366,7 @@ export default function StudyPlannerPage() {
             ref={fileInputRef}
             type="file"
             multiple
+            accept={ACCEPTED_FILE_INPUT}
             onChange={onFilesSelected}
             className="hidden"
           />

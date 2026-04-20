@@ -3,15 +3,16 @@ import os
 import tempfile
 import time
 import uuid
+from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Dict, List, Literal, Optional, Tuple
+from backend.document_ingestion import get_supported_extension, ingest_file
 from dotenv import load_dotenv
 from google import genai
 from pinecone import Pinecone
 from sentence_transformers import SentenceTransformer
-from pypdf import PdfReader
 
 load_dotenv()
 
@@ -28,8 +29,9 @@ app.add_middleware(
 # Gemini
 gemini_client = genai.Client(api_key=os.getenv("API_KEY"))
 PRIMARY_GEMINI_MODEL = os.getenv("PRIMARY_GEMINI_MODEL", "gemini-2.5-flash")
-OPENAI_FALLBACK_MODEL = os.getenv("OPENAI_FALLBACK_MODEL", "gpt-4o-mini").strip()
-OPENAI_API_KEY = (os.getenv("OPENAI_API_KEY") or "").strip()
+GROQ_FALLBACK_MODEL = os.getenv("GROQ_FALLBACK_MODEL", "llama-3.3-70b-versatile").strip()
+GROQ_API_KEY = (os.getenv("GROQ_API_KEY") or "").strip()
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 # Pinecone & Embedding Model
 pc = Pinecone(api_key=os.getenv("PINE_CONE_API_KEY") or os.getenv("PINECONE_API_KEY"))
@@ -124,7 +126,7 @@ def summarize_error(exc: Exception) -> Tuple[Optional[str], Optional[str], str]:
     return status_code, status_name, message[:300]
 
 
-def should_try_openai_fallback(provider: str, status_code, status_name: Optional[str], message: str) -> bool:
+def should_try_groq_fallback(provider: str, status_code, status_name: Optional[str], message: str) -> bool:
     if provider != "gemini":
         return False
 
@@ -149,8 +151,8 @@ def should_try_openai_fallback(provider: str, status_code, status_name: Optional
 
 def get_model_sequence() -> List[str]:
     models = [f"gemini:{PRIMARY_GEMINI_MODEL}"]
-    if OPENAI_FALLBACK_MODEL:
-        models.append(f"openai:{OPENAI_FALLBACK_MODEL}")
+    if GROQ_FALLBACK_MODEL:
+        models.append(f"groq:{GROQ_FALLBACK_MODEL}")
     return models
 
 
@@ -159,16 +161,16 @@ def split_provider_model(model_spec: str) -> Tuple[str, str]:
     return provider, model_name
 
 
-def generate_with_openai(model_name: str, rag_prompt: str) -> str:
-    if not OPENAI_API_KEY:
-        raise RuntimeError("OPENAI_API_KEY is not set")
+def generate_with_groq(model_name: str, rag_prompt: str) -> str:
+    if not GROQ_API_KEY:
+        raise RuntimeError("GROQ_API_KEY is not set")
 
     try:
         from openai import OpenAI
     except ImportError as exc:
         raise RuntimeError("openai package is not installed") from exc
 
-    client = OpenAI(api_key=OPENAI_API_KEY)
+    client = OpenAI(api_key=GROQ_API_KEY, base_url=GROQ_BASE_URL)
     response = client.responses.create(
         model=model_name,
         input=rag_prompt,
@@ -299,9 +301,9 @@ def generate_with_fallback(rag_prompt: str, request_id: str) -> str:
 
     for attempt, model_spec in enumerate(get_model_sequence(), start=1):
         provider, model_name = split_provider_model(model_spec)
-        if provider == "openai" and last_error is not None:
+        if provider == "groq" and last_error is not None:
             last_status_code, last_status_name, last_message = summarize_error(last_error)
-            if not should_try_openai_fallback("gemini", last_status_code, last_status_name, last_message):
+            if not should_try_groq_fallback("gemini", last_status_code, last_status_name, last_message):
                 log_event(
                     "llm_fallback_skipped",
                     request_id=request_id,
@@ -327,8 +329,8 @@ def generate_with_fallback(rag_prompt: str, request_id: str) -> str:
                     contents=rag_prompt,
                 )
                 assistant_text = (response.text or "").strip()
-            elif provider == "openai":
-                assistant_text = generate_with_openai(model_name, rag_prompt)
+            elif provider == "groq":
+                assistant_text = generate_with_groq(model_name, rag_prompt)
             else:
                 raise RuntimeError(f"Unsupported model provider: {provider}")
 
@@ -463,35 +465,6 @@ async def reset_session(body: ResetSessionRequest):
     session_course_store.pop(session_id, None)
     return {"status": "success", "reset": True, "existed": existed}
 
-# --- 4. UPLOAD ENDPOINT ---
-def ingest_pdf(pdf_path: str, filename: str, course_id: str):
-    """Extracts text from a PDF, chunks it, and upserts into Pinecone."""
-    reader = PdfReader(pdf_path)
-    text = " ".join(page.extract_text() for page in reader.pages if page.extract_text())
-    words = text.split()
-    source_name = filename.replace(".pdf", "")
-    chunks = []
-    step = CHUNK_SIZE - CHUNK_OVERLAP
-    for i in range(0, len(words), step):
-        chunk_words = words[i:i + CHUNK_SIZE]
-        chunk_text = " ".join(chunk_words)
-        chunk_id = f"{source_name}_chunk_{i // step}"
-        chunks.append({
-            "id": chunk_id,
-            "metadata": {
-                "course_id": course_id,
-                "source": source_name,
-                "chunk_index": i // step,
-                "text": chunk_text,
-                "preview": chunk_text[:100],
-            }
-        })
-    texts = [c["metadata"]["text"] for c in chunks]
-    embeddings = embed_model.encode(texts)
-    vectors = [(c["id"], embeddings[i].tolist(), c["metadata"]) for i, c in enumerate(chunks)]
-    index.upsert(vectors=vectors, batch_size=100, namespace=course_id)
-    print(f"Ingested {len(vectors)} chunks from {source_name} into namespace {course_id}")
-
 @app.post("/upload")
 async def upload_files(
     files: List[UploadFile] = File(...),
@@ -506,12 +479,28 @@ async def upload_files(
 
     course_id = require_course_for_session(session_id, course_hint)
     for file in files:
+        original_filename = file.filename or "uploaded_file"
+        try:
+            extension = get_supported_extension(original_filename)
+        except ValueError as exc:
+            raise HTTPException(status_code=415, detail=str(exc)) from exc
+
         contents = await file.read()
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=extension) as tmp:
             tmp.write(contents)
             tmp_path = tmp.name
         try:
-            ingest_pdf(tmp_path, file.filename, course_id)
+            source_name, vector_count = ingest_file(tmp_path, original_filename, course_id, embed_model, index)
+            log_event(
+                "upload_ingested",
+                session_id=session_id,
+                namespace=course_id,
+                filename=Path(original_filename).name,
+                source=source_name,
+                vectors=vector_count,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         finally:
             os.unlink(tmp_path)
     return {"status": "success", "course_id": course_id}
