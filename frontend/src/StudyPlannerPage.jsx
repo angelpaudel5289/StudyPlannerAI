@@ -15,6 +15,21 @@ export default function StudyPlannerPage() {
 
   const hasPlan = useMemo(() => Boolean(plan && plan.trim()), [plan]);
 
+  // One session_id per browser session (persisted across refresh via localStorage)
+  const [sessionId] = useState(() => {
+    const key = "studyplanner_session_id";
+    const existing = localStorage.getItem(key);
+    if (existing) return existing;
+    const newId =
+      typeof crypto !== "undefined" && crypto.randomUUID
+        ? crypto.randomUUID()
+        : `sess_${Date.now()}_${Math.random().toString(16).slice(2)}`;
+    localStorage.setItem(key, newId);
+    return newId;
+  });
+
+  /* FILE UPLOAD LOGIC */
+
   const openFilePicker = () => {
     fileInputRef.current?.click();
   };
@@ -136,7 +151,7 @@ export default function StudyPlannerPage() {
       const response = await fetch(`${API_BASE_URL}/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: trimmed }),
+        body: JSON.stringify({ prompt: trimmed, session_id: sessionId }),
       });
 
       const data = await response.json();
@@ -149,9 +164,42 @@ export default function StudyPlannerPage() {
     }
   };
 
+  const handleResetConversation = async () => {
+    try {
+      await fetch("http://localhost:5000/reset_session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_id: sessionId }),
+      });
+    } catch {
+      // If backend isn't reachable, still clear local UI state.
+    } finally {
+      setPlan(null);
+      setInput("");
+      setModText("");
+    }
+  };
+
+  /* MODIFY PLAN */
+
   const handleSendModification = async () => {
-    const req = modText.trim();
-    if (!req || !hasPlan) return;
+  const req = modText.trim();
+  if (!req || !hasPlan) return;
+
+  const originalPlan = plan;
+  setPlan(prev => prev + "\n\n(Modifying...)");
+  setModText("");
+
+  try {
+    const response = await fetch("http://localhost:5000/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ 
+        // Rely on backend session memory for continuity; only send the modification request.
+        prompt: req,
+        session_id: sessionId,
+      }),
+    });
 
     const originalPlan = plan;
     setPlan((prev) => `${prev}\n\n(Modifying...)`);
@@ -198,7 +246,17 @@ export default function StudyPlannerPage() {
         <div className="flex h-14 w-14 items-center justify-center rounded-lg border-2 border-zinc-800 text-xl">
           ✨
         </div>
-        <h1 className="text-4xl font-semibold">StudyPlanner</h1>
+        <div className="flex items-center justify-between w-full gap-4">
+          <h1 className="text-4xl font-semibold">
+            StudyPlanner
+          </h1>
+          <button
+            onClick={handleResetConversation}
+            className="border border-zinc-400 rounded-lg px-4 py-2 text-sm font-medium hover:bg-zinc-50 transition"
+          >
+            New Chat
+          </button>
+        </div>
       </div>
 
       <div className="mb-14 grid grid-cols-2 gap-10">

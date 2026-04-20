@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 
 import os
+import tempfile
 from pathlib import Path
-from typing import List
+from typing import Dict, List, Literal
 from urllib.parse import quote
-
 from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -54,119 +54,44 @@ pc = Pinecone(api_key=os.getenv("PINECONE_API_KEY"))
 index = pc.Index("study-plan")
 embed_model = SentenceTransformer("all-MiniLM-L6-v2")
 
-SUPPORTED_EXTENSIONS = {".pdf", ".docx", ".pptx"}
+# --- 2.5. LIGHTWEIGHT IN-MEMORY CONVERSATION STORE ---
+# NOTE: This is intentionally in-memory. It will reset on server restart and is not shared across workers.
+ConversationRole = Literal["user", "assistant"]
+ConversationTurn = Dict[str, str]  # {"role": "user"|"assistant", "content": "..."}
+conversation_store: Dict[str, List[ConversationTurn]] = {}
 
+def get_conversation_history(session_id: str) -> List[ConversationTurn]:
+    return conversation_store.get(session_id, [])
 
-# ---------------------------
-# HELPERS
-# ---------------------------
+def append_to_conversation(session_id: str, role: ConversationRole, content: str) -> None:
+    if not session_id:
+        return
+    if role not in ("user", "assistant"):
+        return
+    conversation_store.setdefault(session_id, []).append({"role": role, "content": content})
 
-def normalize_text(value) -> str:
-    if value is None:
-        return ""
-    if not isinstance(value, str):
-        value = str(value)
-    value = value.replace("\x00", " ")
-    value = value.encode("utf-8", errors="ignore").decode("utf-8", errors="ignore")
-    return " ".join(value.split())
+def format_history_for_prompt(history: List[ConversationTurn], max_turns: int = 6) -> str:
+    if not history:
+        return "(no prior conversation)"
 
-
-def extract_text_from_pdf(file_path: str) -> str:
-    reader = PdfReader(file_path)
-    texts = []
-
-    for page in reader.pages:
-        page_text = page.extract_text()
-        if page_text:
-            texts.append(page_text)
-
-    return " ".join(texts)
-
-
-def extract_text_from_docx(file_path: str) -> str:
-    doc = Document(file_path)
-    texts = []
-
-    for paragraph in doc.paragraphs:
-        if paragraph.text.strip():
-            texts.append(paragraph.text.strip())
-
-    for table in doc.tables:
-        for row in table.rows:
-            row_text = " | ".join(cell.text.strip() for cell in row.cells if cell.text.strip())
-            if row_text:
-                texts.append(row_text)
-
-    return " ".join(texts)
-
-
-def extract_text_from_pptx(file_path: str) -> str:
-    prs = Presentation(file_path)
-    texts = []
-
-    for slide in prs.slides:
-        slide_text = []
-        for shape in slide.shapes:
-            if hasattr(shape, "text") and shape.text and shape.text.strip():
-                slide_text.append(shape.text.strip())
-        if slide_text:
-            texts.append(" ".join(slide_text))
-
-    return " ".join(texts)
-
-
-def extract_text(file_path: str) -> str:
-    ext = Path(file_path).suffix.lower()
-
-    if ext == ".pdf":
-        return extract_text_from_pdf(file_path)
-    if ext == ".docx":
-        return extract_text_from_docx(file_path)
-    if ext == ".pptx":
-        return extract_text_from_pptx(file_path)
-
-    raise ValueError(f"Unsupported file type: {ext}")
-
-
-def chunk_text(
-    text: str,
-    source_name: str,
-    file_name: str,
-    file_url: str,
-    chunk_size: int = 400,
-    overlap: int = 50,
-):
-    words = text.split()
-    chunks = []
-    step = chunk_size - overlap
-
-    for i in range(0, len(words), step):
-        chunk_words = words[i:i + chunk_size]
-        chunk_str = normalize_text(" ".join(chunk_words).strip())
-
-        if not chunk_str:
+    recent = history[-max_turns:]
+    lines: List[str] = []
+    for turn in recent:
+        role = turn.get("role", "")
+        content = (turn.get("content") or "").strip()
+        if not content:
             continue
+        if role == "user":
+            lines.append(f"User: {content}")
+        elif role == "assistant":
+            lines.append(f"Assistant: {content}")
+        else:
+            lines.append(f"{role}: {content}")
+    return "\n".join(lines) if lines else "(no prior conversation)"
 
-        chunk_id = f"{source_name}_chunk_{i // step}"
-
-        chunks.append(
-            {
-                "id": chunk_id,
-                "metadata": {
-                    "source": source_name,
-                    "file_name": file_name,
-                    "file_url": file_url,
-                    "chunk_index": i // step,
-                    "text": chunk_str,
-                    "preview": chunk_str[:180],
-                },
-            }
-        )
-
-    return chunks
-
-
-def get_relevant_context(user_query: str):
+# --- 2. RETRIEVAL LOGIC ---
+def get_relevant_context(user_query):
+    """Finds the most relevant chunks from your uploaded PDFs."""
     try:
         query_vector = embed_model.encode(user_query).tolist()
 
@@ -233,6 +158,7 @@ def get_relevant_context(user_query: str):
 
 class GenerateRequest(BaseModel):
     prompt: str
+    session_id: str
 
 
 # ---------------------------
@@ -241,32 +167,41 @@ class GenerateRequest(BaseModel):
 
 @app.post("/generate")
 async def generate_plan(body: GenerateRequest):
-    user_input = body.prompt.strip()
+    session_id = (body.session_id or "").strip()
+    user_input = (body.prompt or "").strip()
 
+    if not session_id:
+        raise HTTPException(status_code=400, detail="No session_id provided")
     if not user_input:
         raise HTTPException(status_code=400, detail="No prompt provided")
+
+print(f"--- Processing request: {user_input[:50]}... ---")
+
+    history = get_conversation_history(session_id)
+    formatted_history = format_history_for_prompt(history, max_turns=6)
 
     retrieval_data = get_relevant_context(user_input)
     context = retrieval_data["context"]
     sources = retrieval_data["sources"]
+    print(f"Context found: {len(context)} characters")
 
-    rag_prompt = f"""
-Use only the provided context to answer the user request.
+    rag_prompt = f"""You are an AI study planner assistant. Use the conversation history and retrieved course materials to answer the user.
 
 Rules:
-- Give a clear, concise, helpful answer.
-- Cite supporting statements inline using square brackets with the source number, like [1] or [2].
+- Cite supporting statements inline like [1] or [2].
 - Only use source numbers that appear in the context.
-- If a sentence is supported by more than one source, you may cite multiple, like [1][2].
 - Do not invent citations.
-- Keep citations attached to the statements they support.
 - If the context is insufficient, say so clearly.
 
-CONTEXT:
+Conversation history:
+{formatted_history}
+
+Retrieved course context:
 {context}
 
-USER REQUEST:
+Current user request:
 {user_input}
+"""
 """
 
     try:
@@ -274,15 +209,33 @@ USER REQUEST:
             model="gemini-2.5-flash",
             contents=rag_prompt
         )
+print("Gemini response successful!")
+        assistant_text = (response.text or "").strip()
 
-        return {
-            "plan": response.text or "",
-            "sources": sources
-        }
+        append_to_conversation(session_id, "user", user_input)
+        append_to_conversation(session_id, "assistant", assistant_text)
+
+        return {"plan": assistant_text, "sources": sources}
 
     except Exception as e:
         print(f"Generation error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+# ---------------------------
+# RESET SESSION
+# ---------------------------
+
+class ResetSessionRequest(BaseModel):
+    session_id: str
+
+@app.post("/reset_session")
+async def reset_session(body: ResetSessionRequest):
+    session_id = (body.session_id or "").strip()
+    if not session_id:
+        raise HTTPException(status_code=400, detail="No session_id provided")
+    existed = session_id in conversation_store
+    conversation_store.pop(session_id, None)
+    return {"status": "success", "reset": True, "existed": existed}
 
 
 # ---------------------------
@@ -302,7 +255,6 @@ def ingest_file(file_path: str, filename: str, file_url: str):
     if not chunks:
         print(f"No chunks found for {source_name}")
         return
-
     texts = [c["metadata"]["text"] for c in chunks]
     embeddings = embed_model.encode(texts)
 
