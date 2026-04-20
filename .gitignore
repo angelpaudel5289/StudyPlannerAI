@@ -12,3 +12,5 @@ node_modules/
 package-lock.json
 
 backend/System2_notes/
+backend/data/
+backend/NeuralNetwork_data/

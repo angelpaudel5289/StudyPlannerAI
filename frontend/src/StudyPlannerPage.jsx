@@ -17,16 +17,20 @@ export default function StudyPlannerPage() {
       "Searching documents and generating plan...",
       "Uploading files...",
       "Files uploaded. Generating plan...",
-      "Server connection failed.",
-      "Error:",
-      "Upload failed:",
+      "We couldn't upload your files.",
+      "We couldn't generate your study plan.",
+      "We couldn't connect to the StudyPlanner server.",
+      "Those files are too large to upload right now.",
+      "One or more files are not in a supported format.",
+      "Some information was missing or invalid.",
+      "The service is busy at the moment.",
     ];
 
     if (nonPlanPrefixes.some((prefix) => trimmed.startsWith(prefix))) {
       return false;
     }
 
-    return !trimmed.includes("[Error:");
+    return !trimmed.includes("[Update unavailable:");
   }, [plan]);
 
   // One session_id per browser session (persisted across refresh via localStorage)
@@ -78,6 +82,82 @@ export default function StudyPlannerPage() {
     return `${mb.toFixed(1)} MB`;
   };
 
+  const getFriendlyErrorMessage = ({ stage, status, detail }) => {
+    const message = (detail || "").toString().toLowerCase();
+
+    if (status === 413 || message.includes("too large")) {
+      return "Those files are too large to upload right now. Try fewer files or smaller documents.";
+    }
+
+    if (status === 415 || message.includes("unsupported")) {
+      return "One or more files are not in a supported format. Please upload PDF, DOCX, or PPTX files.";
+    }
+
+    if (status === 422 || message.includes("validation")) {
+      return "Some information was missing or invalid. Please review your input and try again.";
+    }
+
+    if (status === 429 || message.includes("rate limit")) {
+      return "The service is busy at the moment. Please wait a bit and try again.";
+    }
+
+    if (status >= 500 || message.includes("timeout") || message.includes("timed out")) {
+      return stage === "upload"
+        ? "We couldn't finish uploading your files right now. Please try again in a moment."
+        : "We couldn't generate your study plan right now. Please try again in a moment.";
+    }
+
+    if (stage === "upload") {
+      return "We couldn't upload your files. Please check them and try again.";
+    }
+
+    if (stage === "modify") {
+      return "We couldn't update your study plan right now. Please try your request again.";
+    }
+
+    return "We couldn't generate your study plan. Please try again.";
+  };
+
+  const readErrorPayload = async (response) => {
+    try {
+      const data = await response.json();
+      return data?.detail || data?.error || "";
+    } catch {
+      return "";
+    }
+  };
+
+  const uploadSelectedFiles = async (courseHint) => {
+    if (files.length === 0) {
+      return { ok: true, uploaded: false };
+    }
+
+    const formData = new FormData();
+    files.forEach((f) => formData.append("files", f));
+    formData.append("session_id", sessionId);
+    formData.append("course_hint", courseHint);
+
+    const uploadRes = await fetch("http://localhost:5000/upload", {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!uploadRes.ok) {
+      const detail = await readErrorPayload(uploadRes);
+      return {
+        ok: false,
+        message: getFriendlyErrorMessage({
+          stage: "upload",
+          status: uploadRes.status,
+          detail,
+        }),
+      };
+    }
+
+    setFiles([]);
+    return { ok: true, uploaded: true };
+  };
+
   /* GENERATE PLAN */
 
   const handleGenerate = async () => {
@@ -89,17 +169,9 @@ export default function StudyPlannerPage() {
     try {
       if (files.length > 0) {
         setPlan("Uploading files...");
-        const formData = new FormData();
-        files.forEach((f) => formData.append("files", f));
-        formData.append("session_id", sessionId);
-        formData.append("course_hint", trimmed);
-        const uploadRes = await fetch("http://localhost:5000/upload", {
-          method: "POST",
-          body: formData,
-        });
-        if (!uploadRes.ok) {
-          const err = await uploadRes.json();
-          setPlan("Upload failed: " + (err.detail || err.error || "Unknown error"));
+        const uploadResult = await uploadSelectedFiles(trimmed);
+        if (!uploadResult.ok) {
+          setPlan(uploadResult.message);
           return;
         }
         setPlan("Files uploaded. Generating plan...");
@@ -113,12 +185,18 @@ export default function StudyPlannerPage() {
 
       const data = await response.json();
       if (!response.ok) {
-        setPlan("Error: " + (data.detail || data.error || "Unknown error"));
+        setPlan(
+          getFriendlyErrorMessage({
+            stage: "generate",
+            status: response.status,
+            detail: data.detail || data.error || "",
+          })
+        );
         return;
       }
-      setPlan(data.plan || "Error: Empty response from server.");
+      setPlan(data.plan || "We couldn't generate a study plan from that request. Please try again.");
     } catch (err) {
-      setPlan("Server connection failed. Make sure gpt_manager.py is running!");
+      setPlan("We couldn't connect to the StudyPlanner server. Please make sure the backend is running and try again.");
     }
   };
 
@@ -149,6 +227,16 @@ export default function StudyPlannerPage() {
   setModText("");
 
   try {
+    if (files.length > 0) {
+      setPlan(originalPlan + "\n\n(Uploading files before updating your plan...)");
+      const uploadResult = await uploadSelectedFiles(req);
+      if (!uploadResult.ok) {
+        setPlan(originalPlan + "\n\n[Update unavailable: " + uploadResult.message + "]");
+        return;
+      }
+      setPlan(originalPlan + "\n\n(Files uploaded. Updating your plan...)");
+    }
+
     const response = await fetch("http://localhost:5000/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -161,12 +249,28 @@ export default function StudyPlannerPage() {
 
     const data = await response.json();
     if (!response.ok) {
-      setPlan(originalPlan + "\n\n[Error: " + (data.detail || data.error || "Unknown error") + "]");
+      setPlan(
+        originalPlan +
+          "\n\n[Update unavailable: " +
+          getFriendlyErrorMessage({
+            stage: "modify",
+            status: response.status,
+            detail: data.detail || data.error || "",
+          }) +
+          "]"
+      );
       return;
     }
-    setPlan(data.plan || originalPlan + "\n\n[Error: Empty response from server]");
+    setPlan(
+      data.plan ||
+        originalPlan +
+          "\n\n[Update unavailable: We couldn't update the study plan right now. Please try again.]"
+    );
   } catch (err) {
-    setPlan(originalPlan + "\n\n[Error: Could not reach server]");
+    setPlan(
+      originalPlan +
+        "\n\n[Update unavailable: We couldn't reach the StudyPlanner server. Please try again.]"
+    );
   }
 };
 
