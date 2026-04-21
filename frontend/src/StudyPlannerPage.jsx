@@ -3,6 +3,16 @@ import ReactMarkdown from "react-markdown";
 
 const API_BASE_URL = "http://localhost:5000";
 
+const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".pptx"];
+const ACCEPTED_FILE_INPUT = [
+  ".pdf",
+  ".docx",
+  ".pptx",
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+].join(",");
+
 export default function StudyPlannerPage() {
   const [input, setInput] = useState("");
   const [plan, setPlan] = useState(null);
@@ -21,6 +31,13 @@ export default function StudyPlannerPage() {
       "Searching documents and generating plan...",
       "Uploading files...",
       "Files uploaded. Generating plan...",
+      "We couldn't upload your files.",
+      "We couldn't generate your study plan.",
+      "We couldn't connect to the StudyPlanner server.",
+      "Those files are too large to upload right now.",
+      "One or more files are not in a supported format.",
+      "Some information was missing or invalid.",
+      "The service is busy at the moment.",
       "Server connection failed.",
       "Error:",
       "Upload failed:",
@@ -30,7 +47,7 @@ export default function StudyPlannerPage() {
       return false;
     }
 
-    return !trimmed.includes("[Error:");
+    return !trimmed.includes("[Error:") && !trimmed.includes("[Update unavailable:");
   }, [plan]);
 
   // One session_id per browser session (persisted across refresh via localStorage)
@@ -56,8 +73,22 @@ export default function StudyPlannerPage() {
     const selected = Array.from(e.target.files || []);
     if (selected.length === 0) return;
 
+    const validFiles = selected.filter((file) => {
+      const loweredName = file.name.toLowerCase();
+      return ACCEPTED_EXTENSIONS.some((ext) => loweredName.endsWith(ext));
+    });
+
+    if (validFiles.length !== selected.length) {
+      setPlan("One or more files are not in a supported format. Please upload PDF, DOCX, or PPTX files.");
+    }
+
+    if (validFiles.length === 0) {
+      e.target.value = "";
+      return;
+    }
+
     setFiles((prev) => {
-      const combined = [...prev, ...selected];
+      const combined = [...prev, ...validFiles];
       const map = new Map();
       combined.forEach((file) => map.set(`${file.name}-${file.size}`, file));
       return Array.from(map.values());
@@ -76,6 +107,64 @@ export default function StudyPlannerPage() {
     if (kb < 1024) return `${kb.toFixed(1)} KB`;
     const mb = kb / 1024;
     return `${mb.toFixed(1)} MB`;
+  };
+
+  const getFriendlyErrorMessage = ({ stage, status, detail }) => {
+    const message = (detail || "").toString().toLowerCase();
+
+    if (status === 413 || message.includes("too large")) {
+      return "Those files are too large to upload right now. Try fewer files or smaller documents.";
+    }
+    if (status === 415 || message.includes("unsupported")) {
+      return "One or more files are not in a supported format. Please upload PDF, DOCX, or PPTX files.";
+    }
+    if (status === 422 || message.includes("validation")) {
+      return "Some information was missing or invalid. Please review your input and try again.";
+    }
+    if (status === 429 || message.includes("rate limit")) {
+      return "The service is busy at the moment. Please wait a bit and try again.";
+    }
+    if (status >= 500 || message.includes("timeout") || message.includes("timed out")) {
+      return stage === "upload"
+        ? "We couldn't finish uploading your files right now. Please try again in a moment."
+        : "We couldn't generate your study plan right now. Please try again in a moment.";
+    }
+    if (stage === "upload") return "We couldn't upload your files. Please check them and try again.";
+    if (stage === "modify") return "We couldn't update your study plan right now. Please try your request again.";
+    return "We couldn't generate your study plan. Please try again.";
+  };
+
+  const readErrorPayload = async (response) => {
+    try {
+      const data = await response.json();
+      return data?.detail || data?.error || "";
+    } catch {
+      return "";
+    }
+  };
+
+  const uploadSelectedFiles = async (courseHint) => {
+    if (files.length === 0) return { ok: true, uploaded: false };
+
+    const formData = new FormData();
+    files.forEach((f) => formData.append("files", f));
+    formData.append("session_id", sessionId);
+    formData.append("course_hint", courseHint);
+
+    const uploadRes = await fetch(`${API_BASE_URL}/upload`, {
+      method: "POST",
+      body: formData,
+    });
+
+    if (!uploadRes.ok) {
+      const detail = await readErrorPayload(uploadRes);
+      return {
+        ok: false,
+        message: getFriendlyErrorMessage({ stage: "upload", status: uploadRes.status, detail }),
+      };
+    }
+
+    return { ok: true, uploaded: true };
   };
 
   const scrollToSource = (id) => {
@@ -149,22 +238,11 @@ export default function StudyPlannerPage() {
     try {
       if (files.length > 0) {
         setPlan("Uploading files...");
-        const formData = new FormData();
-        files.forEach((f) => formData.append("files", f));
-        formData.append("session_id", sessionId);
-        formData.append("course_hint", trimmed);
-
-        const uploadRes = await fetch(`${API_BASE_URL}/upload`, {
-          method: "POST",
-          body: formData,
-        });
-
-        if (!uploadRes.ok) {
-          const err = await uploadRes.json();
-          setPlan("Upload failed: " + (err.detail || err.error || "Unknown error"));
+        const uploadResult = await uploadSelectedFiles(trimmed);
+        if (!uploadResult.ok) {
+          setPlan(uploadResult.message);
           return;
         }
-
         setPlan("Files uploaded. Generating plan...");
       }
 
@@ -177,13 +255,14 @@ export default function StudyPlannerPage() {
       const data = await response.json();
 
       if (!response.ok) {
-        setPlan("Error: " + (data.detail || data.error || "Unknown error"));
+        setPlan(getFriendlyErrorMessage({ stage: "generate", status: response.status, detail: data.detail || data.error || "" }));
+        setSources([]);
         return;
       }
-      setPlan(data.plan || "Error: Empty response from server.");
+      setPlan(data.plan || "We couldn't generate a study plan from that request. Please try again.");
       setSources(data.sources || []);
     } catch (err) {
-      setPlan("Server connection failed. Make sure gpt_manager.py is running!");
+      setPlan("We couldn't connect to the StudyPlanner server. Please make sure the backend is running and try again.");
       setSources([]);
     }
   };
@@ -215,25 +294,32 @@ export default function StudyPlannerPage() {
     setModText("");
 
     try {
+      if (files.length > 0) {
+        setPlan(originalPlan + "\n\n(Uploading files before updating your plan...)");
+        const uploadResult = await uploadSelectedFiles(req);
+        if (!uploadResult.ok) {
+          setPlan(originalPlan + "\n\n[Update unavailable: " + uploadResult.message + "]");
+          return;
+        }
+        setPlan(originalPlan + "\n\n(Files uploaded. Updating your plan...)");
+      }
+
       const response = await fetch(`${API_BASE_URL}/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          prompt: req,
-          session_id: sessionId,
-        }),
+        body: JSON.stringify({ prompt: req, session_id: sessionId }),
       });
 
       const data = await response.json();
       if (!response.ok) {
-        setPlan(originalPlan + "\n\n[Error: " + (data.detail || data.error || "Unknown error") + "]");
+        setPlan(originalPlan + "\n\n[Update unavailable: " + getFriendlyErrorMessage({ stage: "modify", status: response.status, detail: data.detail || data.error || "" }) + "]");
         return;
       }
-      setPlan(data.plan || originalPlan + "\n\n[Error: Empty response from server]");
+      setPlan(data.plan || originalPlan + "\n\n[Update unavailable: We couldn't update the study plan right now. Please try again.]");
       setSources(data.sources || []);
       setActiveSourceId(null);
     } catch (err) {
-      setPlan(originalPlan + "\n\n[Error: Could not reach server]");
+      setPlan(originalPlan + "\n\n[Update unavailable: We couldn't reach the StudyPlanner server. Please try again.]");
     }
   };
 
@@ -298,6 +384,7 @@ export default function StudyPlannerPage() {
             ref={fileInputRef}
             type="file"
             multiple
+            accept={ACCEPTED_FILE_INPUT}
             onChange={onFilesSelected}
             className="hidden"
           />
