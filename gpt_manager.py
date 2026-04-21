@@ -396,6 +396,10 @@ async def generate_plan(body: GenerateRequest):
     rag_prompt = f"""You are an AI study planner assistant. Use the conversation history and retrieved course materials to answer the user.
 
 Rules:
+- Always start with a single # title summarizing the topic.
+- Use ## for major sections and ### for subsections. Never put content on the same line as a header — content always goes on the next line beneath it.
+- Use bullet points or numbered lists for content under each heading. Never return a wall of unbroken text.
+- Indent supporting detail under the relevant heading — keep each section focused and scannable.
 - Cite supporting statements inline like [1] or [2].
 - Only use source numbers that appear in the context.
 - Do not invent citations.

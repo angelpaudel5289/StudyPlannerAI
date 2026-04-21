@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 
-const API_BASE_URL = "http://localhost:5000";
+const API_BASE_URL = "http://localhost:8000";
 
 const ACCEPTED_EXTENSIONS = [".pdf", ".docx", ".pptx"];
 const ACCEPTED_FILE_INPUT = [
@@ -188,41 +188,32 @@ export default function StudyPlannerPage() {
   const renderPlanWithClickableCitations = (text) => {
     if (!text) return null;
 
-    const citationRegex = /\[(\d+)\]/g;
-    const parts = [];
-    let lastIndex = 0;
-    let match;
-
-    while ((match = citationRegex.exec(text)) !== null) {
-      const fullMatch = match[0];
-      const sourceId = Number(match[1]);
-      const startIndex = match.index;
-
-      if (startIndex > lastIndex) {
-        parts.push(text.slice(lastIndex, startIndex));
-      }
-
-      parts.push(
-        <button
-          key={`${fullMatch}-${startIndex}`}
-          type="button"
-          onClick={() => scrollToSource(sourceId)}
-          className="mx-0.5 inline font-semibold text-slate-700 underline hover:text-slate-900"
-        >
-          [{sourceId}]
-        </button>
-      );
-
-      lastIndex = startIndex + fullMatch.length;
-    }
-
-    if (lastIndex < text.length) {
-      parts.push(text.slice(lastIndex));
-    }
+    const processedText = text.replace(/\[(\d+)\]/g, "[[$1]](#source-$1)");
 
     return (
-      <div className="whitespace-pre-wrap leading-relaxed text-[15px]">
-        {parts}
+      <div className="prose prose-slate max-w-none prose-h1:text-2xl prose-h1:font-bold prose-h1:text-slate-900 prose-h1:mb-4 prose-h2:text-xl prose-h2:font-bold prose-h2:text-slate-800 prose-h2:mt-6 prose-h2:mb-2 prose-h3:text-base prose-h3:font-semibold prose-h3:text-slate-700 prose-h3:mt-4 prose-h3:mb-1 prose-ul:pl-6 prose-ol:pl-6 prose-li:my-0.5">
+        <ReactMarkdown
+          components={{
+            a: ({ href, children }) => {
+              const match = href?.match(/^#source-(\d+)$/);
+              if (match) {
+                const id = Number(match[1]);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => scrollToSource(id)}
+                    className="mx-0.5 inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                  >
+                    {children}
+                  </button>
+                );
+              }
+              return <a href={href}>{children}</a>;
+            },
+          }}
+        >
+          {processedText}
+        </ReactMarkdown>
       </div>
     );
   };
